@@ -36,7 +36,8 @@ _MAX_HUMAN_NUM: int = 20
 _PREDICT_STEPS: int = 5
 _OBS_SEQ_LEN: int = 5
 _INVALID_POS: float = -999.0
-_ABSENT_CROWD_DIST: float = 5.0  # config.robot.sensor_range
+_PAD: float = 15.0
+_SENSOR_RANGE: float = 5.0
 _ABSENT_CROWD_REANCHOR: float = 10.0
 _DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -46,7 +47,7 @@ _rnn_hxs: dict[str, torch.Tensor] | None = None
 _traj_buffer: list[np.ndarray] | None = None  # 5x (max_human_num, 2) absolute positions
 _mask_buffer: list[np.ndarray] | None = None  # 5x (max_human_num,) visible bools
 _ped_id_slot: dict[int, int] | None = None    # ped id -> row in the buffer
-_absent_anchor: tuple[float, float] | None = None  # world-stationary stand-in while the crowd is empty
+_absent_anchor: tuple[float, float] | None = None  # world-stationary stand-in while nobody is in sensor range
 
 
 def _build_args() -> argparse.Namespace:
@@ -121,7 +122,7 @@ def _slot_for(ped_id: int) -> int | None:
         return _ped_id_slot[ped_id]
     used = set(_ped_id_slot.values())
     for s in range(_MAX_HUMAN_NUM):
-        if s not in used:
+        if s not in used and not any(m[s] for m in _mask_buffer):
             _ped_id_slot[ped_id] = s
             return s
     return None
@@ -163,7 +164,7 @@ def _run_gst(traj_hist: np.ndarray, mask_hist: np.ndarray) -> tuple[np.ndarray, 
 
 
 def step(features: dict) -> list[float]:
-    global _actor_critic, _gst, _rnn_hxs
+    global _actor_critic, _gst, _rnn_hxs, _absent_anchor
 
     if _actor_critic is None:
         _actor_critic = _build_policy()
@@ -201,10 +202,10 @@ def step(features: dict) -> list[float]:
     peds = features.get("pedestrians")
     if peds is None:
         peds = []
+    peds = [ped for ped in peds if np.hypot(float(ped[1]) - px, float(ped[2]) - py) - 2.0 * _RADIUS <= _SENSOR_RANGE]
     peds = sorted(peds, key=lambda ped: np.hypot(float(ped[1]) - px, float(ped[2]) - py))
-    cur_pos = np.full((_MAX_HUMAN_NUM, 2), _INVALID_POS, dtype=np.float32)
+    cur_pos = np.tile(np.array([px + _PAD, py + _PAD], dtype=np.float32), (_MAX_HUMAN_NUM, 1))
     cur_mask = np.zeros(_MAX_HUMAN_NUM, dtype=bool)
-    seen_slots: set[int] = set()
     for ped in peds[:_MAX_HUMAN_NUM]:
         pid = int(ped[0])
         slot = _slot_for(pid)
@@ -212,25 +213,13 @@ def step(features: dict) -> list[float]:
             continue
         cur_pos[slot] = (float(ped[1]), float(ped[2]))
         cur_mask[slot] = True
-        seen_slots.add(slot)
-    # Free stale slots so id reuse is possible after a long absence.
-    for pid, slot in list(_ped_id_slot.items()):
-        if slot not in seen_slots:
-            del _ped_id_slot[pid]
-    global _absent_anchor
-    near_slots = [slot for slot in seen_slots if np.hypot(cur_pos[slot, 0] - px, cur_pos[slot, 1] - py) <= _ABSENT_CROWD_DIST]
-    if near_slots:
+    if cur_mask.any():
         _absent_anchor = None
     else:
-        # Trained with 20 humans always present: a crowd with nobody in sensor range makes the action goal-blind, and a
-        # bystander behind the robot makes it stall short of the goal. Stand one world-stationary human
-        # at sensor range beside the robot, matching how crowdnav pads its empty crowd.
         if _absent_anchor is None or np.hypot(_absent_anchor[0] - px, _absent_anchor[1] - py) > _ABSENT_CROWD_REANCHOR:
             ux, uy = (gdx / gdist, gdy / gdist) if gdist > 1e-6 else (0.0, 1.0)
-            _absent_anchor = (px - _ABSENT_CROWD_DIST * uy, py + _ABSENT_CROWD_DIST * ux)
-        free = next((i for i in range(_MAX_HUMAN_NUM) if not cur_mask[i]), None)
-        if free is None:
-            free = max(seen_slots, key=lambda s: np.hypot(cur_pos[s, 0] - px, cur_pos[s, 1] - py))
+            _absent_anchor = (px - _SENSOR_RANGE * uy, py + _SENSOR_RANGE * ux)
+        free = next((i for i in range(_MAX_HUMAN_NUM) if i not in _ped_id_slot.values()), 0)
         cur_pos[free] = _absent_anchor
         cur_mask[free] = True
 
@@ -238,6 +227,9 @@ def step(features: dict) -> list[float]:
     _mask_buffer.append(cur_mask)
     del _traj_buffer[0]
     del _mask_buffer[0]
+    for pid, slot in list(_ped_id_slot.items()):
+        if not any(m[slot] for m in _mask_buffer):
+            del _ped_id_slot[pid]
     traj_hist = np.stack(_traj_buffer, axis=1)  # (max_human_num, 5, 2)
     mask_hist = np.stack(_mask_buffer, axis=1)  # (max_human_num, 5)
 
@@ -249,7 +241,7 @@ def step(features: dict) -> list[float]:
 
     # spatial_edges layout per human: [rel_curr_x, rel_curr_y, rel_step1_x, rel_step1_y, ...,
     # rel_step5_x, rel_step5_y]; rel = abs - robot_pos. Invalid humans default to far-away.
-    spatial = np.full((_MAX_HUMAN_NUM, 2 * (_PREDICT_STEPS + 1)), 15.0, dtype=np.float32)
+    spatial = np.full((_MAX_HUMAN_NUM, 2 * (_PREDICT_STEPS + 1)), _PAD, dtype=np.float32)
     visible = np.zeros(_MAX_HUMAN_NUM, dtype=bool)
     for i in range(_MAX_HUMAN_NUM):
         if not cur_mask[i]:

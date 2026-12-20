@@ -25,9 +25,31 @@ def test_full_crowd_out_of_sensor_range_steps() -> None:
 
 
 def test_nearest_pedestrians_take_the_slots_in_a_crowd_over_capacity() -> None:
-    far = [[i, 20.0 + i, 20.0, 0.0, 0.0] for i in range(planner._MAX_HUMAN_NUM)]
-    peds = np.array([*far, [99, 1.0, 1.0, 0.0, 0.0]], dtype=np.float32)
+    near = [[i, 2.0 + 0.1 * i, 3.0, 0.0, 0.0] for i in range(planner._MAX_HUMAN_NUM)]
+    peds = np.array([*near, [99, 1.0, 1.0, 0.0, 0.0]], dtype=np.float32)
     planner.on_reset("e1", None)
     planner.step(_features(peds))
     assert 99 in planner._ped_id_slot
     assert len(planner._ped_id_slot) == planner._MAX_HUMAN_NUM
+
+
+def test_pedestrians_outside_sensor_range_act_as_an_empty_crowd() -> None:
+    far = np.array([[0, 9.0, 0.0, 0.0, 0.0], [1, 0.0, -12.0, 0.0, 0.0]], dtype=np.float32)
+    planner.on_reset("e1", None)
+    with_far = planner.step(_features(far))
+    planner.on_reset("e1", None)
+    empty = planner.step(_features(np.zeros((0, 5), dtype=np.float32)))
+    assert with_far == empty
+
+
+def test_slot_of_a_pedestrian_out_of_range_is_kept_while_its_history_lasts() -> None:
+    near = np.array([[7, 2.0, 2.0, 0.0, 0.0]], dtype=np.float32)
+    gone = np.zeros((0, 5), dtype=np.float32)
+    planner.on_reset("e1", None)
+    planner.step(_features(near))
+    slot = planner._ped_id_slot[7]
+    for _ in range(planner._OBS_SEQ_LEN - 1):
+        planner.step(_features(gone))
+        assert planner._ped_id_slot[7] == slot
+    planner.step(_features(gone))
+    assert 7 not in planner._ped_id_slot
