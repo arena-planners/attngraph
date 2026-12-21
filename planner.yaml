@@ -44,5 +44,5 @@ observations:
     subgoal_from_plan:
       type: SubgoalGenerator
       params:
-        lookahead: 3.0
+        lookahead: 100.0
         require_plan: true
