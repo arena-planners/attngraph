@@ -65,20 +65,20 @@ def _build_args() -> argparse.Namespace:
 
 
 def _build_policy() -> torch.nn.Module:
-    import gym
+    from gymnasium import spaces
     from rl.networks.model import Policy
 
     args = _build_args()
     spatial_edge_dim = 2 * (_PREDICT_STEPS + 1)
-    obs_space = gym.spaces.Dict({
-        "robot_node": gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1, 7), dtype=np.float32),
-        "temporal_edges": gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1, 2), dtype=np.float32),
-        "spatial_edges": gym.spaces.Box(low=-np.inf, high=np.inf,
-                                        shape=(_MAX_HUMAN_NUM, spatial_edge_dim), dtype=np.float32),
-        "visible_masks": gym.spaces.Box(low=False, high=True, shape=(_MAX_HUMAN_NUM,), dtype=np.bool_),
-        "detected_human_num": gym.spaces.Box(low=-np.inf, high=np.inf, shape=(1,), dtype=np.float32),
+    obs_space = spaces.Dict({
+        "robot_node": spaces.Box(low=-np.inf, high=np.inf, shape=(1, 7), dtype=np.float32),
+        "temporal_edges": spaces.Box(low=-np.inf, high=np.inf, shape=(1, 2), dtype=np.float32),
+        "spatial_edges": spaces.Box(low=-np.inf, high=np.inf,
+                                    shape=(_MAX_HUMAN_NUM, spatial_edge_dim), dtype=np.float32),
+        "visible_masks": spaces.Box(low=0, high=1, shape=(_MAX_HUMAN_NUM,), dtype=np.bool_),
+        "detected_human_num": spaces.Box(low=-np.inf, high=np.inf, shape=(1,), dtype=np.float32),
     })
-    action_space = gym.spaces.Box(low=-_V_PREF, high=_V_PREF, shape=(2,), dtype=np.float32)
+    action_space = spaces.Box(low=-_V_PREF, high=_V_PREF, shape=(2,), dtype=np.float32)
     actor_critic = Policy(obs_space.spaces, action_space, base="selfAttn_merge_srnn", base_kwargs=args)
     state = torch.load(str(_POLICY_WEIGHTS), map_location=_DEVICE)
     # Upstream save format: list [state_dict, ob_rms]; we want the state_dict only.
